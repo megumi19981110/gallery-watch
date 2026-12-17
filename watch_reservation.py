@@ -1,0 +1,144 @@
+#!/usr/bin/env python3
+"""
+アモーレ銀座ギャラリー 予約ページ監視ツール
+プルダウンに「ポメラニアンもち」を含むメニューがあれば、それぞれのカレンダーを調べ、
+空き(○/△)が出たら ntfy.sh で通知します。来年以降の個展にもそのまま使えます。
+
+準備:
+  pip install requests playwright
+  playwright install chromium
+実行:
+  python watch_reservation.py           # 1回チェック（cron等で10分おきに）
+  python watch_reservation.py --debug   # 動作確認用。画面の保存と判定結果の表示
+"""
+import json
+import os
+import pathlib
+import sys
+
+import requests
+from playwright.sync_api import sync_playwright
+
+URL = "https://airrsv.net/gallery-amoreginza/calendar"
+KEYWORD = "ポメラニアンもち"
+NTFY_TOPIC = os.environ.get("NTFY_TOPIC", "CHANGE-ME-gallery-watch-xxxx")  # GitHubではSecretsから読み込み
+HERE = pathlib.Path(__file__).parent
+STATE_FILE = HERE / "state.json"
+
+OPEN_SYMBOLS = ["○", "◯", "〇", "△", "◎"]  # カレンダーの「空きあり」記号
+OPENERS = [None, "[role=combobox]", "[class*=select]", "[class*=dropdown]"]
+
+COUNT_JS = """
+(syms) => {
+  const s = new Set(syms);
+  let n = 0;
+  document.querySelectorAll('td,button,a,span,div,li').forEach(e => {
+    if (e.children.length === 0 && s.has(e.textContent.trim())) n++;
+  });
+  return n;
+}
+"""
+
+
+def list_labels(page) -> list[str]:
+    """KEYWORDを含むメニュー名を全部集める（プルダウンの種類を問わない）"""
+    labels = []
+    for sel in page.locator("select").all():
+        for t in sel.locator("option").all_text_contents():
+            if KEYWORD in t:
+                labels.append(t.strip())
+    if labels:
+        return list(dict.fromkeys(labels))
+    for opener in OPENERS:
+        try:
+            if opener:
+                page.locator(opener).first.click(timeout=3000)
+            texts = page.get_by_text(KEYWORD).all_text_contents()
+            if texts:
+                return list(dict.fromkeys(t.strip() for t in texts))
+        except Exception:
+            continue
+    return []
+
+
+def select_label(page, label: str) -> bool:
+    for sel in page.locator("select").all():
+        if label in [o.strip() for o in sel.locator("option").all_text_contents()]:
+            sel.select_option(label=label)
+            return True
+    for opener in OPENERS:
+        try:
+            if opener:
+                page.locator(opener).first.click(timeout=3000)
+            target = page.get_by_text(label, exact=True).first
+            if target.count():
+                target.click(timeout=3000)
+                return True
+        except Exception:
+            continue
+    return False
+
+
+def check(debug: bool) -> dict[str, int]:
+    """メニュー名 → 空き記号の数"""
+    results = {}
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+        page = browser.new_page(locale="ja-JP")
+        page.goto(URL, wait_until="networkidle", timeout=45000)
+        labels = list_labels(page)
+        for i, label in enumerate(labels):
+            page.goto(URL, wait_until="networkidle", timeout=45000)  # 毎回リセット
+            if not select_label(page, label):
+                results[label] = 0
+                continue
+            page.wait_for_load_state("networkidle")
+            page.wait_for_timeout(1500)
+            results[label] = page.evaluate(COUNT_JS, OPEN_SYMBOLS)
+            if debug:
+                page.screenshot(path=str(HERE / f"debug_{i}.png"), full_page=True)
+                (HERE / f"debug_{i}.html").write_text(page.content(), encoding="utf-8")
+        browser.close()
+    return results
+
+
+def notify(message: str) -> None:
+    requests.post(
+        f"https://ntfy.sh/{NTFY_TOPIC}",
+        data=message.encode("utf-8"),
+        headers={
+            "Title": "予約に空きが出ました".encode("utf-8"),
+            "Click": URL,
+            "Priority": "high",
+        },
+        timeout=15,
+    )
+
+
+def main() -> int:
+    debug = "--debug" in sys.argv
+    try:
+        results = check(debug)
+    except Exception as e:
+        print(f"取得失敗: {e}", file=sys.stderr)
+        return 1
+
+    if not results:
+        print(f"「{KEYWORD}」を含むメニューは今ありません")
+    for label, n in results.items():
+        print(f"{label}: 空き記号 {n} 個")
+    if debug:
+        print("debug_*.png / debug_*.html を保存しました")
+        return 0
+
+    prev = json.loads(STATE_FILE.read_text()) if STATE_FILE.exists() else {}
+    for label, n in results.items():
+        if n > 0 and not prev.get(label):  # 空きなし→空きありの時だけ通知
+            notify(f"{label}\nに空きが出ました！\n{URL}")
+            print(f"通知: {label}")
+    STATE_FILE.write_text(json.dumps({l: n > 0 for l, n in results.items()}))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

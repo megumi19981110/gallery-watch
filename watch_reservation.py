@@ -40,6 +40,20 @@ COUNT_JS = """
 """
 
 
+STATS_JS = """
+() => {
+  const c = {};
+  document.querySelectorAll('td,button,a,span,div,li').forEach(e => {
+    if (e.children.length === 0) {
+      const t = e.textContent.trim();
+      if (t.length === 1) c[t] = (c[t] || 0) + 1;
+    }
+  });
+  return c;
+}
+"""
+
+
 def list_labels(page) -> list[str]:
     """KEYWORDを含むメニュー名を全部集める（プルダウンの種類を問わない）"""
     labels = []
@@ -89,12 +103,16 @@ def check(debug: bool) -> dict[str, int]:
         labels = list_labels(page)
         for i, label in enumerate(labels):
             page.goto(URL, wait_until="networkidle", timeout=45000)  # 毎回リセット
-            if not select_label(page, label):
+            ok = select_label(page, label)
+            print(f"[診断] メニュー選択: {'成功' if ok else '失敗'}")
+            if not ok:
                 results[label] = 0
                 continue
             page.wait_for_load_state("networkidle")
             page.wait_for_timeout(1500)
             results[label] = page.evaluate(COUNT_JS, OPEN_SYMBOLS)
+            print("[診断] 1文字の表示の数:", page.evaluate(STATS_JS))
+            print("[診断] 画面テキスト(先頭):", page.inner_text("body")[:700].replace("\n", " / "))
             if debug:
                 page.screenshot(path=str(HERE / f"debug_{i}.png"), full_page=True)
                 (HERE / f"debug_{i}.html").write_text(page.content(), encoding="utf-8")

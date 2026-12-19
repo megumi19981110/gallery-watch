@@ -13,6 +13,7 @@
 """
 import json
 import os
+import time
 import pathlib
 import sys
 
@@ -23,6 +24,7 @@ URL = "https://airrsv.net/gallery-amoreginza/calendar"
 KEYWORD = "ポメラニアンもち"
 NTFY_TOPIC = os.environ.get("NTFY_TOPIC", "CHANGE-ME-gallery-watch-xxxx")  # GitHubではSecretsから読み込み
 HERE = pathlib.Path(__file__).parent
+REPEAT_MINUTES = 5  # 空きが残っている間、この分数ごとに再通知（0なら再通知しない）
 STATE_FILE = HERE / "state.json"
 
 OPEN_SYMBOLS = ["○", "◯", "〇", "△", "◎"]  # カレンダーの「空きあり」記号
@@ -217,7 +219,7 @@ def notify(message: str) -> None:
         headers={
             "Title": "予約に空きが出ました".encode("utf-8"),
             "Click": URL,
-            "Priority": "high",
+            "Priority": "urgent",
         },
         timeout=15,
     )
@@ -240,11 +242,21 @@ def main() -> int:
         return 0
 
     prev = json.loads(STATE_FILE.read_text()) if STATE_FILE.exists() else {}
+    now = time.time()
+    state = {}
     for label, n in results.items():
-        if n > 0 and not prev.get(label):  # 空きなし→空きありの時だけ通知
-            notify(f"{label}\nに空きが出ました！\n{URL}")
+        old = prev.get(label, {})
+        if not isinstance(old, dict):  # 古い形式(true/false)との互換
+            old = {"open": bool(old), "last": 0}
+        was_open, last = old.get("open", False), old.get("last", 0)
+        is_open = n > 0
+        due = REPEAT_MINUTES > 0 and (now - last) >= max(0, REPEAT_MINUTES * 60 - 120)  # 実行時刻のずれ(約2分)を見込む
+        if is_open and (not was_open or due):
+            notify(f"{label}\nに空きがあります！\n{URL}")
             print(f"通知: {label}")
-    STATE_FILE.write_text(json.dumps({l: n > 0 for l, n in results.items()}))
+            last = now
+        state[label] = {"open": is_open, "last": last if is_open else 0}
+    STATE_FILE.write_text(json.dumps(state, ensure_ascii=False))
     return 0
 
 

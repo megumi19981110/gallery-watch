@@ -75,11 +75,58 @@ def list_labels(page) -> list[str]:
     return []
 
 
+CLICK_JS = """
+(label) => {
+  const norm = t => (t || '').replace(/\\s+/g, '');
+  const want = norm(label);
+  const hit = [...document.querySelectorAll('body *')].filter(e =>
+    norm(e.textContent).includes(want) &&
+    ![...e.children].some(c => norm(c.textContent).includes(want)));
+  let n = 0;
+  for (const e of hit) {
+    const t = e.closest('li,a,button,label,[role=option],[role=menuitem],[role=radio],[onclick]') || e;
+    t.click();
+    n++;
+  }
+  return n;
+}
+"""
+
+DIAG_JS = """
+(kw) => {
+  const norm = t => (t || '').replace(/\\s+/g, '');
+  const hit = [...document.querySelectorAll('body *')].filter(e =>
+    norm(e.textContent).includes(kw) &&
+    ![...e.children].some(c => norm(c.textContent).includes(kw)));
+  const d = e => e ? `${e.tagName.toLowerCase()}.${(e.className || '').toString().slice(0, 40)}` : '-';
+  return {
+    select数: document.querySelectorAll('select').length,
+    combobox数: document.querySelectorAll('[role=combobox]').length,
+    一致: hit.slice(0, 4).map(e => ({
+      要素: d(e), 親: d(e.parentElement), 祖父: d(e.parentElement && e.parentElement.parentElement),
+      表示中: e.offsetParent !== null,
+    })),
+  };
+}
+"""
+
+
 def select_label(page, label: str) -> bool:
+    # 1) 標準のプルダウン(select)
     for sel in page.locator("select").all():
         if label in [o.strip() for o in sel.locator("option").all_text_contents()]:
-            sel.select_option(label=label)
+            try:
+                sel.select_option(label=label)
+                return True
+            except Exception:
+                pass
+    # 2) 独自の部品: 個展名を含む要素（と、その押せる親）をJavaScriptでクリック
+    try:
+        if page.evaluate(CLICK_JS, label) > 0:
             return True
+    except Exception:
+        pass
+    # 3) 通常のクリック
     for opener in OPENERS:
         try:
             if opener:
@@ -106,6 +153,7 @@ def check(debug: bool) -> dict[str, int]:
             ok = select_label(page, label)
             print(f"[診断] メニュー選択: {'成功' if ok else '失敗'}")
             if not ok:
+                print("[診断] ページ構造:", page.evaluate(DIAG_JS, KEYWORD))
                 results[label] = 0
                 continue
             page.wait_for_load_state("networkidle")

@@ -120,6 +120,27 @@ SLOTS_JS = """
 """
 
 
+OPEN_HTML_JS = """
+() => {
+  const e = [...document.querySelectorAll('.circle,.triangle')].find(x => !x.closest('.guide'));
+  if (!e) return null;
+  const td = e.closest('td');
+  return {self: e.outerHTML.slice(0, 500), parent: (e.parentElement || e).outerHTML.slice(0, 900),
+          td: td ? td.outerHTML.slice(0, 900) : ''};
+}
+"""
+
+
+TIMES_JS = """
+() => {
+  const m = ((document.body && document.body.innerText) || '').match(/\\d{1,2}:\\d{2}/g) || [];
+  return [...new Set(m)];
+}
+"""
+
+OPEN_SEL = ".circle:not(.guide *), .triangle:not(.guide *)"  # 凡例を除いた空きマス
+
+
 def list_labels(page) -> list[str]:
     """KEYWORDを含むメニュー名を全部集める（プルダウンの種類を問わない）"""
     labels = []
@@ -212,6 +233,16 @@ def check(debug: bool) -> dict[str, int]:
     with sync_playwright() as p:
         browser = p.chromium.launch()
         page = browser.new_page(locale="ja-JP")
+        captured = []
+
+        def on_resp(r):
+            try:
+                if "json" in r.headers.get("content-type", "") and len(captured) < 12:
+                    captured.append((r.url[:160], r.text()[:600]))
+            except Exception:
+                pass
+
+        page.on("response", on_resp)
         page.goto(URL, wait_until="networkidle", timeout=45000)
         labels = list_labels(page)
         for i, label in enumerate(labels):
@@ -234,6 +265,29 @@ def check(debug: bool) -> dict[str, int]:
                     print("[診断] 空きの日時:", DETAILS[label])
                 except Exception as e:
                     print(f"[診断] 日時の取得に失敗: {e}")
+                try:
+                    for k in range(min(len(DETAILS.get(label, [])), 4)):
+                        try:
+                            before = page.evaluate(TIMES_JS)
+                            page.locator(OPEN_SEL).nth(k).click(timeout=4000)
+                            page.wait_for_timeout(1500)
+                            after = page.evaluate(TIMES_JS)
+                            DETAILS[label][k]["detail"] = [t for t in after if t not in before][:6]
+                            print(f"[診断] {k + 1}件目をクリックして出た時刻:", DETAILS[label][k]["detail"])
+                        except Exception as e:
+                            print(f"[診断] {k + 1}件目のクリックに失敗: {e}")
+                        finally:  # 画面を元に戻す
+                            page.goto(URL, wait_until="networkidle", timeout=45000)
+                            select_label(page, label)
+                            page.wait_for_timeout(1500)
+                except Exception as e:
+                    print(f"[診断] 時刻の詳細取得に失敗: {e}")
+                try:
+                    print("[診断] 空きマスのHTML:", page.evaluate(OPEN_HTML_JS))
+                    for u, b in captured:
+                        print("[診断] JSON通信:", u, "→", b)
+                except Exception as e:
+                    print(f"[診断] HTML取得に失敗: {e}")
             if debug:
                 page.screenshot(path=str(HERE / f"debug_{i}.png"), full_page=True)
                 (HERE / f"debug_{i}.html").write_text(page.content(), encoding="utf-8")
@@ -241,12 +295,12 @@ def check(debug: bool) -> dict[str, int]:
     return results
 
 
-def notify(message: str) -> None:
+def notify(message: str, title: str = "予約に空きが出ました") -> None:
     requests.post(
         f"https://ntfy.sh/{NTFY_TOPIC}",
         data=message.encode("utf-8"),
         headers={
-            "Title": "予約に空きが出ました".encode("utf-8"),
+            "Title": title.encode("utf-8"),
             "Click": URL,
             "Priority": "urgent",
         },
@@ -254,12 +308,25 @@ def notify(message: str) -> None:
     )
 
 
+def slot_text(x: dict) -> str:
+    t = "・".join(x.get("detail") or []) or x["time"]
+    return f"{x['date']} {t}"
+
+
+def build_title(label: str) -> str:
+    slots = [x for x in (DETAILS.get(label) or []) if x.get("date") != "?"]
+    if not slots:
+        return "予約に空きが出ました"
+    more = f" 他{len(slots) - 1}件" if len(slots) > 1 else ""
+    return f"{slot_text(slots[0])} の空きが出ました{more}"
+
+
 def build_message(label: str) -> str:
     slots = DETAILS.get(label) or []
-    lines = [f"{label}", "に空きがあります！"]
     shown = [x for x in slots if x.get("date") != "?"] or slots
+    lines = [f"{label}"]
     for x in shown[:8]:
-        lines.append(f"・{x['date']} {x['time']}（{x['kind']}）")
+        lines.append(f"・{slot_text(x)}（{x['kind']}）")
     if len(shown) > 8:
         lines.append(f"ほか {len(shown) - 8} 件")
     lines.append(URL)
@@ -293,7 +360,7 @@ def main() -> int:
         is_open = n > 0
         due = REPEAT_MINUTES > 0 and (now - last) >= max(0, REPEAT_MINUTES * 60 - 120)  # 実行時刻のずれ(約2分)を見込む
         if is_open and (not was_open or due):
-            notify(build_message(label))
+            notify(build_message(label), build_title(label))
             print(f"通知: {label}")
             last = now
         state[label] = {"open": is_open, "last": last if is_open else 0}

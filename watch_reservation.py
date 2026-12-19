@@ -87,6 +87,14 @@ ICON_JS = """
 LEGEND_OPEN = ["予約可能な時間があります", "残りわずか"]  # 凡例の「空きあり」の2種類
 
 
+CLASS_COUNT_JS = """
+() => {
+  const cnt = sel => [...document.querySelectorAll(sel)].filter(e => !e.closest('.guide')).length;
+  return {circle: cnt('.circle'), triangle: cnt('.triangle'), cross: cnt('.cross')};
+}
+"""
+
+
 def list_labels(page) -> list[str]:
     """KEYWORDを含むメニュー名を全部集める（プルダウンの種類を問わない）"""
     labels = []
@@ -192,14 +200,9 @@ def check(debug: bool) -> dict[str, int]:
             page.wait_for_load_state("networkidle")
             page.wait_for_timeout(1500)
             sym = page.evaluate(COUNT_JS, OPEN_SYMBOLS)
-            icon = page.evaluate(ICON_JS, LEGEND_OPEN)
-            print("[診断] 凡例アイコン:", json.dumps(icon["states"], ensure_ascii=False))
-            print("[診断] 凡例の構造:", icon["legendRow"])
-            print("[診断] カレンダー1行目:", icon["grid"])
-            icon_n = sum(max(0, v["count"] - 1) for v in icon["states"].values() if v.get("usable"))
-            results[label] = sym + icon_n
-            print("[診断] 1文字の表示の数:", page.evaluate(STATS_JS))
-            print("[診断] 画面テキスト(先頭):", page.inner_text("body")[:700].replace("\n", " / "))
+            cls = page.evaluate(CLASS_COUNT_JS)
+            print(f"[診断] カレンダーのマス: 空き(circle)={cls['circle']} 残りわずか(triangle)={cls['triangle']} 不可(cross)={cls['cross']}")
+            results[label] = sym + cls["circle"] + cls["triangle"]
             if debug:
                 page.screenshot(path=str(HERE / f"debug_{i}.png"), full_page=True)
                 (HERE / f"debug_{i}.html").write_text(page.content(), encoding="utf-8")

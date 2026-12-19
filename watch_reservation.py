@@ -54,6 +54,39 @@ STATS_JS = """
 """
 
 
+ICON_JS = """
+(texts) => {
+  const norm = t => (t || '').replace(/\\s+/g, '');
+  const cls = e => (e.className && e.className.baseVal !== undefined) ? e.className.baseVal : (e.className || '');
+  const sig = e => [e.tagName, cls(e), ['src','alt','aria-label','title'].map(a => e.getAttribute(a) || '').join('|'),
+                    e.tagName.toLowerCase() === 'svg' ? e.innerHTML.slice(0, 200) : ''].join('~');
+  const out = {states: {}, legendRow: '', grid: ''};
+  for (const t of texts) {
+    const want = norm(t);
+    const leaf = [...document.querySelectorAll('body *')].filter(e =>
+      norm(e.textContent) === want && ![...e.children].some(c => norm(c.textContent) === want));
+    const el = leaf[0];
+    if (!el) { out.states[t] = {usable: false, count: 0}; continue; }
+    const cell = el.closest('td,th,li') || el;
+    if (!out.legendRow) out.legendRow = (cell.parentElement || cell).outerHTML.slice(0, 900);
+    const prev = cell.previousElementSibling;
+    const icon = prev ? (prev.querySelector('img,svg,i,span,div') || prev) : null;
+    if (!icon) { out.states[t] = {usable: false, count: 0}; continue; }
+    const s = sig(icon);
+    const distinct = /[A-Za-z0-9\\u3040-\\u9fff]/.test(s.split('~').slice(1).join(''));
+    const count = distinct ? [...document.querySelectorAll(icon.tagName)].filter(e => sig(e) === s).length : 0;
+    out.states[t] = {usable: distinct, count: count, sig: s.slice(0, 160)};
+  }
+  const tm = [...document.querySelectorAll('body *')].find(e =>
+    e.children.length === 0 && /^\\d{1,2}:\\d{2}/.test(e.textContent.trim()));
+  if (tm) out.grid = ((tm.closest('tr') || tm.parentElement).outerHTML || '').slice(0, 1200);
+  return out;
+}
+"""
+
+LEGEND_OPEN = ["予約可能な時間があります", "残りわずか"]  # 凡例の「空きあり」の2種類
+
+
 def list_labels(page) -> list[str]:
     """KEYWORDを含むメニュー名を全部集める（プルダウンの種類を問わない）"""
     labels = []
@@ -158,7 +191,13 @@ def check(debug: bool) -> dict[str, int]:
                 continue
             page.wait_for_load_state("networkidle")
             page.wait_for_timeout(1500)
-            results[label] = page.evaluate(COUNT_JS, OPEN_SYMBOLS)
+            sym = page.evaluate(COUNT_JS, OPEN_SYMBOLS)
+            icon = page.evaluate(ICON_JS, LEGEND_OPEN)
+            print("[診断] 凡例アイコン:", json.dumps(icon["states"], ensure_ascii=False))
+            print("[診断] 凡例の構造:", icon["legendRow"])
+            print("[診断] カレンダー1行目:", icon["grid"])
+            icon_n = sum(max(0, v["count"] - 1) for v in icon["states"].values() if v.get("usable"))
+            results[label] = sym + icon_n
             print("[診断] 1文字の表示の数:", page.evaluate(STATS_JS))
             print("[診断] 画面テキスト(先頭):", page.inner_text("body")[:700].replace("\n", " / "))
             if debug:

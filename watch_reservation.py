@@ -27,6 +27,7 @@ HERE = pathlib.Path(__file__).parent
 REPEAT_MINUTES = 5  # 空きが残っている間、この分数ごとに再通知（0なら再通知しない）
 STATE_FILE = HERE / "state.json"
 
+DETAILS = {}  # メニュー名 → 空きマスの日時一覧
 OPEN_SYMBOLS = ["○", "◯", "〇", "△", "◎"]  # カレンダーの「空きあり」記号
 OPENERS = [None, "[role=combobox]", "[class*=select]", "[class*=dropdown]"]
 
@@ -93,6 +94,28 @@ CLASS_COUNT_JS = """
 () => {
   const cnt = sel => [...document.querySelectorAll(sel)].filter(e => !e.closest('.guide')).length;
   return {circle: cnt('.circle'), triangle: cnt('.triangle'), cross: cnt('.cross')};
+}
+"""
+
+
+SLOTS_JS = """
+() => {
+  const norm = t => (t || '').replace(/\\s+/g, ' ').trim();
+  const inner = re => [...document.querySelectorAll('body *')].filter(e =>
+    re.test(norm(e.textContent)) && ![...e.children].some(c => re.test(norm(c.textContent))));
+  const climb = (e, re) => { while (e.parentElement && re.test(norm(e.parentElement.textContent))) e = e.parentElement; return e; };
+  const center = e => { let r = e.getBoundingClientRect();
+    if (!r.width && !r.height && e.parentElement) r = e.parentElement.getBoundingClientRect();
+    return {x: r.left + r.width / 2, y: r.top + r.height / 2}; };
+  const reD = /^\\d{1,2}\\/\\d{1,2}\\s*[月火水木金土日]?$/;
+  const reT = /^\\d{1,2}:\\d{2}〜?$/;
+  const dates = inner(reD).map(e => { const t = climb(e, reD); return {label: norm(t.textContent), x: center(t).x}; });
+  const times = inner(reT).map(e => { const t = climb(e, reT); return {label: norm(t.textContent), y: center(t).y}; });
+  const near = (arr, key, v) => arr.length ? arr.reduce((a, b) => Math.abs(b[key] - v) < Math.abs(a[key] - v) ? b : a).label : '?';
+  return [...document.querySelectorAll('.circle,.triangle')].filter(e => !e.closest('.guide')).map(e => {
+    const c = center(e);
+    return {kind: e.classList.contains('circle') ? '空き' : '残りわずか', date: near(dates, 'x', c.x), time: near(times, 'y', c.y)};
+  });
 }
 """
 
@@ -205,6 +228,12 @@ def check(debug: bool) -> dict[str, int]:
             cls = page.evaluate(CLASS_COUNT_JS)
             print(f"[診断] カレンダーのマス: 空き(circle)={cls['circle']} 残りわずか(triangle)={cls['triangle']} 不可(cross)={cls['cross']}")
             results[label] = sym + cls["circle"] + cls["triangle"]
+            if cls["circle"] + cls["triangle"] > 0:
+                try:
+                    DETAILS[label] = page.evaluate(SLOTS_JS)
+                    print("[診断] 空きの日時:", DETAILS[label])
+                except Exception as e:
+                    print(f"[診断] 日時の取得に失敗: {e}")
             if debug:
                 page.screenshot(path=str(HERE / f"debug_{i}.png"), full_page=True)
                 (HERE / f"debug_{i}.html").write_text(page.content(), encoding="utf-8")
@@ -223,6 +252,18 @@ def notify(message: str) -> None:
         },
         timeout=15,
     )
+
+
+def build_message(label: str) -> str:
+    slots = DETAILS.get(label) or []
+    lines = [f"{label}", "に空きがあります！"]
+    shown = [x for x in slots if x.get("date") != "?"] or slots
+    for x in shown[:8]:
+        lines.append(f"・{x['date']} {x['time']}（{x['kind']}）")
+    if len(shown) > 8:
+        lines.append(f"ほか {len(shown) - 8} 件")
+    lines.append(URL)
+    return "\n".join(lines)
 
 
 def main() -> int:
@@ -252,7 +293,7 @@ def main() -> int:
         is_open = n > 0
         due = REPEAT_MINUTES > 0 and (now - last) >= max(0, REPEAT_MINUTES * 60 - 120)  # 実行時刻のずれ(約2分)を見込む
         if is_open and (not was_open or due):
-            notify(f"{label}\nに空きがあります！\n{URL}")
+            notify(build_message(label))
             print(f"通知: {label}")
             last = now
         state[label] = {"open": is_open, "last": last if is_open else 0}

@@ -138,6 +138,31 @@ TIMES_JS = """
 }
 """
 
+TIMEINFO_JS = """
+() => {
+  const norm = t => (t || '').replace(/\\s+/g, ' ').trim();
+  const re = /^\\d{1,2}:\\d{2}〜?$/;
+  const els = [...document.querySelectorAll('body *')].filter(e =>
+    re.test(norm(e.textContent)) && ![...e.children].some(c => re.test(norm(c.textContent))) &&
+    !e.closest('.timeAsixHourUnit,.thCell,.guide'));
+  const bad = /(disable|unavail|inactive|\\bng\\b|\\bfull\\b|closed|cross)/i;
+  const cls = n => ((n.className && n.className.baseVal !== undefined) ? n.className.baseVal : (n.className || '')).toString();
+  const grey = c => { const m = (c || '').match(/\\d+(\\.\\d+)?/g); if (!m || m.length < 3) return false;
+    const [r, g, b] = m.map(Number); return Math.abs(r - g) < 12 && Math.abs(g - b) < 12 && r > 150; };
+  return els.map(e => {
+    let dis = false, n = e;
+    for (let i = 0; i < 4 && n; i++, n = n.parentElement) {
+      const cs = getComputedStyle(n);
+      if (n.disabled || n.getAttribute('aria-disabled') === 'true' || bad.test(cls(n)) ||
+          cs.pointerEvents === 'none' || cs.cursor === 'not-allowed' || parseFloat(cs.opacity) < 0.7) dis = true;
+    }
+    if (grey(getComputedStyle(e).color)) dis = true;
+    const node = e.closest('button,a,li,label,[role=button],input') || e;
+    return {t: norm(e.textContent).replace('〜', ''), enabled: !dis, tag: node.tagName, cls: cls(node).slice(0, 50)};
+  });
+}
+"""
+
 OPEN_SEL = ".circle:not(.guide *), .triangle:not(.guide *)"  # 凡例を除いた空きマス
 
 
@@ -268,12 +293,12 @@ def check(debug: bool) -> dict[str, int]:
                 try:
                     for k in range(min(len(DETAILS.get(label, [])), 4)):
                         try:
-                            before = page.evaluate(TIMES_JS)
                             page.locator(OPEN_SEL).nth(k).click(timeout=4000)
                             page.wait_for_timeout(1500)
-                            after = page.evaluate(TIMES_JS)
-                            DETAILS[label][k]["detail"] = [t for t in after if t not in before][:6]
-                            print(f"[診断] {k + 1}件目をクリックして出た時刻:", DETAILS[label][k]["detail"])
+                            info = page.evaluate(TIMEINFO_JS)
+                            DETAILS[label][k]["detail"] = list(dict.fromkeys(x["t"] for x in info if x["enabled"]))[:6]
+                            print(f"[診断] {k + 1}件目の時刻候補:", json.dumps(info, ensure_ascii=False)[:1500])
+                            print(f"[診断] {k + 1}件目で選んだ時刻:", DETAILS[label][k]["detail"])
                         except Exception as e:
                             print(f"[診断] {k + 1}件目のクリックに失敗: {e}")
                         finally:  # 画面を元に戻す

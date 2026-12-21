@@ -21,8 +21,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install requests playwright
-      - run: playwright install --with-deps chromium
+      - name: Install (retry)
+        run: |
+          for i in 1 2 3; do pip install requests playwright && break || sleep 15; done
+          for i in 1 2 3; do playwright install --with-deps chromium && break || sleep 20; done
       - run: python watch_reservation.py
         env:
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}

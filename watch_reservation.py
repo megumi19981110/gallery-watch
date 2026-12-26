@@ -22,8 +22,10 @@ from playwright.sync_api import sync_playwright
 
 URL = "https://airrsv.net/gallery-amoreginza/calendar"
 KEYWORD = "ポメラニアンもち"
+DISCORD_WEBHOOK = os.environ.get("DISCORD_WEBHOOK", "")  # GitHubのSecretsから読み込み（任意）
 NTFY_TOPIC = os.environ.get("NTFY_TOPIC", "CHANGE-ME-gallery-watch-xxxx")  # GitHubではSecretsから読み込み
 HERE = pathlib.Path(__file__).parent
+MAX_DETAIL_CLICKS = 10  # 空きマスをクリックして時刻を調べる最大件数
 REPEAT_MINUTES = 5  # 空きが残っている間、この分数ごとに再通知（0なら再通知しない）
 STATE_FILE = HERE / "state.json"
 
@@ -291,12 +293,20 @@ def check(debug: bool) -> dict[str, int]:
                 except Exception as e:
                     print(f"[診断] 日時の取得に失敗: {e}")
                 try:
-                    for k in range(min(len(DETAILS.get(label, [])), 4)):
+                    for k in range(min(len(DETAILS.get(label, [])), MAX_DETAIL_CLICKS)):
                         try:
                             page.locator(OPEN_SEL).nth(k).click(timeout=4000)
-                            page.wait_for_timeout(1500)
+                            try:
+                                page.wait_for_selector("button.btnHourUnit", timeout=5000)
+                            except Exception:
+                                pass
+                            page.wait_for_timeout(500)
                             info = page.evaluate(TIMEINFO_JS)
-                            DETAILS[label][k]["detail"] = list(dict.fromkeys(x["t"] for x in info if x["enabled"]))[:6]
+                            # クラス名で判定（押せる時刻は modalTime、不可は disabled）。取れなければ見た目で判定
+                            times = [x["t"] for x in info if "modalTime" in x["cls"] and "disabled" not in x["cls"]]
+                            if not times:
+                                times = [x["t"] for x in info if x["enabled"]]
+                            DETAILS[label][k]["detail"] = list(dict.fromkeys(times))[:6]
                             print(f"[診断] {k + 1}件目の時刻候補:", json.dumps(info, ensure_ascii=False)[:1500])
                             print(f"[診断] {k + 1}件目で選んだ時刻:", DETAILS[label][k]["detail"])
                         except Exception as e:
@@ -320,17 +330,53 @@ def check(debug: bool) -> dict[str, int]:
     return results
 
 
-def notify(message: str, title: str = "予約に空きが出ました") -> None:
-    requests.post(
-        f"https://ntfy.sh/{NTFY_TOPIC}",
-        data=message.encode("utf-8"),
-        headers={
-            "Title": title.encode("utf-8"),
-            "Click": URL,
-            "Priority": "urgent",
-        },
-        timeout=15,
-    )
+def notify_ntfy(message: str, title: str) -> bool:
+    """ntfyに送信。成功ならTrue。応答をログに残す"""
+    for attempt in (1, 2):
+        try:
+            r = requests.post(
+                f"https://ntfy.sh/{NTFY_TOPIC}",
+                data=message.encode("utf-8"),
+                headers={
+                    "Title": title.encode("utf-8"),
+                    "Click": URL,
+                    "Priority": "urgent",
+                },
+                timeout=15,
+            )
+            print(f"[ntfy] 応答 {r.status_code}: {r.text[:120]!r}")
+            if r.status_code == 200:
+                return True
+        except Exception as e:
+            print(f"[ntfy] 送信失敗({attempt}回目): {e}")
+        time.sleep(3)
+    return False
+
+
+def notify_discord(message: str, title: str) -> bool:
+    """Discordのウェブフックに送信（設定されている時だけ）"""
+    if not DISCORD_WEBHOOK:
+        return False
+    try:
+        r = requests.post(
+            DISCORD_WEBHOOK,
+            json={"content": f"@everyone\n**{title}**\n{message}"[:1900],
+                  "allowed_mentions": {"parse": ["everyone"]}},
+            timeout=15,
+        )
+        print(f"[discord] 応答 {r.status_code}")
+        return r.status_code in (200, 204)
+    except Exception as e:
+        print(f"[discord] 送信失敗: {e}")
+        return False
+
+
+def notify(message: str, title: str = "予約に空きが出ました") -> bool:
+    """Discordが設定されていればDiscordだけに送る（2重通知を避ける）。
+    失敗した時、またはDiscord未設定の時はntfyに送る"""
+    if notify_discord(message, title):
+        return True
+    return notify_ntfy(message, title)
 
 
 def slot_text(x: dict) -> str:
@@ -385,9 +431,11 @@ def main() -> int:
         is_open = n > 0
         due = REPEAT_MINUTES > 0 and (now - last) >= max(0, REPEAT_MINUTES * 60 - 120)  # 実行時刻のずれ(約2分)を見込む
         if is_open and (not was_open or due):
-            notify(build_message(label), build_title(label))
-            print(f"通知: {label}")
-            last = now
+            if notify(build_message(label), build_title(label)):
+                print(f"通知: {label}")
+                last = now
+            else:
+                print(f"通知失敗（次回の実行でやり直します）: {label}")
         state[label] = {"open": is_open, "last": last if is_open else 0}
     STATE_FILE.write_text(json.dumps(state, ensure_ascii=False))
     return 0

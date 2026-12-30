@@ -1,0 +1,35 @@
+name: analyze-slots
+
+on:
+  workflow_dispatch:
+    inputs:
+      start_date:
+        description: "集計の開始日（例: 2026-12-23）"
+        default: "2026-12-23"
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install requests
+      - run: python analyze_slots.py
+        env:
+          START_DATE: ${{ inputs.start_date }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Save csv
+        run: |
+          git config user.name "bot"
+          git config user.email "bot@users.noreply.github.com"
+          git add slot_history.csv
+          git diff --cached --quiet || (git commit -m "slot history" && git pull --rebase -X theirs origin main && git push)

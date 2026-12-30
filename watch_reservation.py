@@ -11,6 +11,8 @@
   python watch_reservation.py           # 1回チェック（cron等で10分おきに）
   python watch_reservation.py --debug   # 動作確認用。画面の保存と判定結果の表示
 """
+import csv
+import datetime
 import json
 import os
 import time
@@ -28,6 +30,8 @@ HERE = pathlib.Path(__file__).parent
 MAX_DETAIL_CLICKS = 10  # 空きマスをクリックして時刻を調べる最大件数
 REPEAT_MINUTES = 5  # 空きが残っている間、この分数ごとに再通知（0なら再通知しない）
 STATE_FILE = HERE / "state.json"
+EVENTS_FILE = HERE / "events.csv"  # 空きの出現・消滅の記録（統計用）
+JST = datetime.timezone(datetime.timedelta(hours=9))
 
 DETAILS = {}  # メニュー名 → 空きマスの日時一覧
 OPEN_SYMBOLS = ["○", "◯", "〇", "△", "◎"]  # カレンダーの「空きあり」記号
@@ -404,6 +408,32 @@ def build_message(label: str) -> str:
     return "\n".join(lines)
 
 
+def slot_key(x: dict) -> str:
+    return slot_text(x)
+
+
+def log_events(label: str, prev_slots: dict, cur_slots: dict) -> None:
+    """空きマスの出現(appear)・消滅(gone)を events.csv に追記する"""
+    appeared = [k for k in cur_slots if k not in prev_slots]
+    gone = [k for k in prev_slots if k not in cur_slots]
+    if not appeared and not gone:
+        return
+    new_file = not EVENTS_FILE.exists()
+    ts = datetime.datetime.now(JST).strftime("%Y-%m-%d %H:%M:%S")
+    with EVENTS_FILE.open("a", encoding="utf-8", newline="") as f:
+        if new_file:
+            f.write("\ufeff")
+        w = csv.writer(f)
+        if new_file:
+            w.writerow(["記録時刻(日本時間)", "曜日", "イベント", "メニュー", "対象の日時", "種類"])
+        wd = "月火水木金土日"[datetime.datetime.now(JST).weekday()]
+        for k in appeared:
+            w.writerow([ts, wd, "出現", label, k, cur_slots[k]])
+        for k in gone:
+            w.writerow([ts, wd, "消滅", label, k, prev_slots[k]])
+    print(f"[記録] 出現{len(appeared)}件・消滅{len(gone)}件を events.csv に追記")
+
+
 def main() -> int:
     debug = "--debug" in sys.argv
     try:
@@ -436,7 +466,13 @@ def main() -> int:
                 last = now
             else:
                 print(f"通知失敗（次回の実行でやり直します）: {label}")
-        state[label] = {"open": is_open, "last": last if is_open else 0}
+        # 空きマスの出現・消滅を記録（初回、または日時が取れていない時は記録しない）
+        cur_slots = {slot_key(x): x["kind"] for x in (DETAILS.get(label) or [])}
+        prev_slots = old.get("slots")
+        if prev_slots is not None and not (is_open and not cur_slots):
+            log_events(label, prev_slots, cur_slots)
+        keep = cur_slots if not (is_open and not cur_slots) else (prev_slots or {})
+        state[label] = {"open": is_open, "last": last if is_open else 0, "slots": keep}
     STATE_FILE.write_text(json.dumps(state, ensure_ascii=False))
     return 0
 

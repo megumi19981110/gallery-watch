@@ -16,6 +16,7 @@ from collections import Counter
 
 JST = datetime.timezone(datetime.timedelta(hours=9))
 WD = "月火水木金土日"
+START_DATE = os.environ.get("START_DATE") or "2026-12-23"  # この日(日本時間0時)以降に出た空きだけ集計
 
 
 def git(*args: str) -> str:
@@ -58,7 +59,9 @@ def main() -> int:
                 episodes.append((label, started.pop(label), t))
         prev.update(flags)
 
-    still_open = [(l, s) for l, s in started.items()]
+    start = datetime.datetime.fromisoformat(START_DATE).replace(tzinfo=JST)
+    episodes = [e for e in episodes if e[1] >= start]
+    still_open = [(l, s) for l, s in started.items() if s >= start]
 
     rows = []
     for label, s, e in episodes:
@@ -74,7 +77,7 @@ def main() -> int:
         w.writerows(rows)
 
     out = []
-    out.append(f"## 集計結果\n\n履歴の期間: {datetime.datetime.fromisoformat(lines[0].split(chr(9))[1]).astimezone(JST):%Y-%m-%d %H:%M} 〜 {last_time:%Y-%m-%d %H:%M}（日本時間）")
+    out.append(f"## 集計結果\n\n集計の期間: {start:%Y-%m-%d} 以降 〜 {last_time:%Y-%m-%d %H:%M}（日本時間）")
     out.append(f"\n空きが出た回数: **{len(rows)}回**（うち消えたのを確認できたもの {len(episodes)}回）\n")
 
     if rows:
